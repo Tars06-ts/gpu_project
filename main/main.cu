@@ -235,14 +235,14 @@ int main(int argc, char** argv) {
         dij_out.close();
 
         std::cout << "\nSummary across " << host_batches.size() << " batches:\n"
-                  << "  Total GPU update_sssp time : " << total_gpu_ms << " ms\n"
-                  << "  Total CPU Static Dijkstra time    : " << total_cpu_ms << " ms\n"
-                  << "  Total CPU Dynamic Update + Dijkstra time    : " << total_cpu_dyn_ms << " ms\n"
-                  << "  Reachable vertices         : " << reachable << "/" << g_data.max_n_v << "\n"
-                  << "  Verification status        : "
+                  << "  Total GPU update_sssp time                : " << total_gpu_ms << " ms\n"
+                  << "  Total CPU Static Dijkstra time            : " << total_cpu_ms << " ms\n"
+                  << "  Total CPU Dynamic Update + Dijkstra time  : " << total_cpu_dyn_ms << " ms\n"
+                  << "  Reachable vertices                        : " << reachable << "/" << g_data.max_n_v << "\n"
+                  << "  Verification status                       : "
                   << (total_mismatches == 0 ? "PASS (0 mismatches)" : "FAIL (" + std::to_string(total_mismatches) + " total mismatches)")
                   << "\n"
-                  << "  Files written              : result/" << out_prefix << "_timings.csv, "
+                  << "  Files written                             : result/" << out_prefix << "_timings.csv, "
                   << "result/" << out_prefix << "_output.txt, "
                   << "result/" << out_prefix << "_dijkstra.txt\n";
 
