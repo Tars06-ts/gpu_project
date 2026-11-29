@@ -148,6 +148,7 @@ int main(int argc, char** argv) {
         // 5. Process each dynamic batch on GPU, run Dijkstra on CPU, and verify
         double total_gpu_ms = 0.0;
         double total_cpu_ms = 0.0;
+        double total_cpu_dyn_ms = 0.0;
         int total_mismatches = init_mismatches;
 
         for (size_t b_idx = 0; b_idx < host_batches.size(); ++b_idx) {
@@ -174,6 +175,8 @@ int main(int argc, char** argv) {
                 host_batches[b_idx].del.data(), (int)host_batches[b_idx].del.size(),
                 source
             );
+            total_cpu_dyn_ms +=  cpu_stats.time_ms;
+
 
             dij = run_dijkstra(cpu_graph, source);
             total_cpu_ms += dij.time_ms;
@@ -234,6 +237,7 @@ int main(int argc, char** argv) {
         std::cout << "\nSummary across " << host_batches.size() << " batches:\n"
                   << "  Total GPU update_sssp time : " << total_gpu_ms << " ms\n"
                   << "  Total CPU Dijkstra time    : " << total_cpu_ms << " ms\n"
+                  << "  Total CPU Dynamic time    : " << total_cpu_dyn_ms << " ms\n"
                   << "  Reachable vertices         : " << reachable << "/" << g_data.max_n_v << "\n"
                   << "  Verification status        : "
                   << (total_mismatches == 0 ? "PASS (0 mismatches)" : "FAIL (" + std::to_string(total_mismatches) + " total mismatches)")
