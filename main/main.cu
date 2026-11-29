@@ -19,71 +19,23 @@
 #include "graph/types.cuh"
 #include "graph/checks.cuh"
 #include "SSSP/sssp_update.cuh"
+#include "graph/cpu_csr.hpp"
+#include "cpu/dijkstra.h"
+#include "cpu/dynamic_sssp.h"
 
 namespace fs = std::filesystem;
 
-struct DijkstraResult {
-    std::vector<int> dist;
-    std::vector<int> parent;
-    double time_ms;
-};
-
-static DijkstraResult run_cpu_dijkstra(
-    int max_n_v,
-    int source,
-    const std::map<std::pair<int, int>, int>& edges
-) {
-    auto t0 = std::chrono::high_resolution_clock::now();
-
-    std::vector<std::vector<std::pair<int, int>>> adj(max_n_v);
-    for (const auto& [uv, w] : edges) {
-        if (uv.first >= 0 && uv.first < max_n_v && uv.second >= 0 && uv.second < max_n_v) {
-            adj[uv.first].emplace_back(uv.second, w);
-        }
-    }
-
-    DijkstraResult res;
-    res.dist.assign(max_n_v, INF_DIST);
-    res.parent.assign(max_n_v, -1);
-
-    using P = std::pair<int, int>; // (distance, vertex)
-    std::priority_queue<P, std::vector<P>, std::greater<P>> pq;
-
-    if (source >= 0 && source < max_n_v) {
-        res.dist[source] = 0;
-        pq.emplace(0, source);
-    }
-
-    while (!pq.empty()) {
-        auto [d, u] = pq.top();
-        pq.pop();
-        if (d > res.dist[u]) continue;
-
-        for (auto [v, w] : adj[u]) {
-            if (res.dist[u] != INF_DIST && res.dist[u] + w < res.dist[v]) {
-                res.dist[v] = res.dist[u] + w;
-                res.parent[v] = u;
-                pq.emplace(res.dist[v], v);
-            }
-        }
-    }
-
-    auto t1 = std::chrono::high_resolution_clock::now();
-    res.time_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    return res;
-}
-
-static int compare_sssp(int max_n_v, Tree& tree, const DijkstraResult& dij, const std::string& label) {
+static int compare_sssp(int max_n_v, Tree& tree, const SSSPResultCPU& cpu_res, const std::string& label) {
     tree.sync_to_host();
     int mismatches = 0;
     for (int v = 0; v < max_n_v; ++v) {
         int gpu_d = tree.dis(v);
-        int cpu_d = dij.dist[v];
+        int cpu_d = cpu_res.dist[v];
         if (gpu_d != cpu_d) {
             if (mismatches < 10) {
                 std::cerr << "[" << label << "] MISMATCH at vertex " << v
                           << ": GPU dist=" << gpu_d << " (parent=" << tree.get_parent(v) << ")"
-                          << ", Dijkstra dist=" << cpu_d << " (parent=" << dij.parent[v] << ")\n";
+                          << ", CPU dist=" << cpu_d << " (parent=" << cpu_res.parent[v] << ")\n";
             }
             mismatches++;
         }
@@ -143,13 +95,8 @@ int main(int argc, char** argv) {
         std::vector<HostBatch> host_batches;
         load_batch(batch_file, host_batches, opt);
 
-        // Mirror exact active edge set on CPU for Dijkstra ground-truth verification
-        std::map<std::pair<int, int>, int> ref_edges;
-        for (const auto& e : g_data.edges) {
-            if (e.u >= 0 && e.u < g_data.max_n_v && e.v >= 0 && e.v < g_data.max_n_v) {
-                ref_edges[{e.u, e.v}] = e.weight;
-            }
-        }
+        // CPU dynamic graph & static graph for verification
+        CpuCSR cpu_graph(g_data.n_v, g_data.max_n_v, g_data.edges.data(), (int)g_data.edges.size());
 
         size_t init_n_e = g_data.edges.size();
         std::cout << "Loaded graph: n_v=" << g_data.n_v
@@ -186,21 +133,22 @@ int main(int argc, char** argv) {
         free_batch(init_batch);
 
         // Verify initial T_0 against CPU Dijkstra
-        DijkstraResult dij = run_cpu_dijkstra(g_data.max_n_v, source, ref_edges);
+        SSSPResultCPU dij = run_dijkstra(cpu_graph, source);
+        SSSPResultCPU cpu_dyn = dij; // Initialize CPU dynamic state with T_0
         int init_mismatches = compare_sssp(g_data.max_n_v, tree, dij, "init");
-        std::cout << "Init T_0: GPU=" << init_gpu_ms << " ms | Dijkstra=" << dij.time_ms
-                  << " ms | Mismatches=" << init_mismatches << "\n";
+        std::cout << "Init T_0: GPU=" << init_gpu_ms << " ms | CPU-Dijkstra=" << dij.time_ms
+                << " ms | Mismatches=" << init_mismatches << "\n";
 
-        // 4. Prepare result/ directory and timing log
         fs::create_directories("result");
         std::ofstream timing_out(fs::path("result") / (out_prefix + "_timings.csv"));
-        timing_out << "batch,n_ins,n_del,n_rem,gpu_ms,dijkstra_ms,mismatches\n";
-        timing_out << "init," << init_n_e << ",0,0," << init_gpu_ms << ","
-                   << dij.time_ms << "," << init_mismatches << "\n";
+        timing_out << "batch,n_ins,n_del,n_rem,gpu_ms,cpu_dyn_ms,dijkstra_ms,mismatches\n";
+        timing_out << "init," << init_n_e << ",0,0," << init_gpu_ms << ",0.0,"
+                << dij.time_ms << "," << init_mismatches << "\n";
 
         // 5. Process each dynamic batch on GPU, run Dijkstra on CPU, and verify
         double total_gpu_ms = 0.0;
         double total_cpu_ms = 0.0;
+        double total_cpu_dyn_ms = 0.0;
         int total_mismatches = init_mismatches;
 
         for (size_t b_idx = 0; b_idx < host_batches.size(); ++b_idx) {
@@ -209,23 +157,6 @@ int main(int argc, char** argv) {
             for (int r = 0; r < d_batch.n_rem; ++r) {
                 int rem_v = host_batches[b_idx].rem[r];
                 graph.remove_vertex(rem_v);
-                for (auto it = ref_edges.begin(); it != ref_edges.end(); ) {
-                    if (it->first.first == rem_v || it->first.second == rem_v) {
-                        it = ref_edges.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-
-            // Mirror deletions and insertions on CPU reference graph
-            for (const auto& e : host_batches[b_idx].del) {
-                ref_edges.erase({e.u, e.v});
-            }
-            for (const auto& e : host_batches[b_idx].ins) {
-                if (e.u >= 0 && e.u < g_data.max_n_v && e.v >= 0 && e.v < g_data.max_n_v) {
-                    ref_edges[{e.u, e.v}] = e.weight;
-                }
             }
 
             CUDA_CHECK(cudaEventRecord(start));
@@ -237,26 +168,38 @@ int main(int argc, char** argv) {
             CUDA_CHECK(cudaEventElapsedTime(&gpu_ms, start, stop));
             total_gpu_ms += gpu_ms;
 
-            dij = run_cpu_dijkstra(g_data.max_n_v, source, ref_edges);
+            DynamicSSSPStats cpu_stats = update_dynamic_sssp(
+                cpu_graph,
+                cpu_dyn,
+                host_batches[b_idx].ins.data(), (int)host_batches[b_idx].ins.size(),
+                host_batches[b_idx].del.data(), (int)host_batches[b_idx].del.size(),
+                source
+            );
+            total_cpu_dyn_ms +=  cpu_stats.time_ms;
+
+
+            dij = run_dijkstra(cpu_graph, source);
             total_cpu_ms += dij.time_ms;
 
             int mismatches = compare_sssp(g_data.max_n_v, tree, dij, "Batch " + std::to_string(b_idx));
             total_mismatches += mismatches;
-
+            
             std::cout << "Batch " << b_idx
                       << " (ins=" << d_batch.n_ins
-                      << ", del=" << d_batch.n_del
-                      << ", rem=" << d_batch.n_rem
-                      << "): GPU=" << gpu_ms << " ms | Dijkstra=" << dij.time_ms
-                      << " ms | Mismatches=" << mismatches << "\n";
+                      << ", del=" << d_batch.n_del << ")"
+                      << ": GPU=" << gpu_ms << " ms"
+                      << " | CPU-Dynamic-Update=" << cpu_stats.time_ms << " ms"
+                      << " | CPU-Static-Update=" << dij.time_ms << " ms"
+                      << " | Mismatches=" << mismatches << "\n";
 
             timing_out << b_idx << ","
-                       << d_batch.n_ins << ","
-                       << d_batch.n_del << ","
-                       << d_batch.n_rem << ","
-                       << gpu_ms << ","
-                       << dij.time_ms << ","
-                       << mismatches << "\n";
+                      << d_batch.n_ins << ","
+                      << d_batch.n_del << ","
+                      << d_batch.n_rem << ","
+                      << gpu_ms << ","
+                      << cpu_stats.time_ms << ","
+                      << dij.time_ms << ","
+                      << mismatches << "\n";
 
             free_batch(d_batch);
         }
@@ -292,13 +235,14 @@ int main(int argc, char** argv) {
         dij_out.close();
 
         std::cout << "\nSummary across " << host_batches.size() << " batches:\n"
-                  << "  Total GPU update_sssp time : " << total_gpu_ms << " ms\n"
-                  << "  Total CPU Dijkstra time    : " << total_cpu_ms << " ms\n"
-                  << "  Reachable vertices         : " << reachable << "/" << g_data.max_n_v << "\n"
-                  << "  Verification status        : "
+                  << "  Total GPU update_sssp time                : " << total_gpu_ms << " ms\n"
+                  << "  Total CPU Static Dijkstra time            : " << total_cpu_ms << " ms\n"
+                  << "  Total CPU Dynamic Update + Dijkstra time  : " << total_cpu_dyn_ms << " ms\n"
+                  << "  Reachable vertices                        : " << reachable << "/" << g_data.max_n_v << "\n"
+                  << "  Verification status                       : "
                   << (total_mismatches == 0 ? "PASS (0 mismatches)" : "FAIL (" + std::to_string(total_mismatches) + " total mismatches)")
                   << "\n"
-                  << "  Files written              : result/" << out_prefix << "_timings.csv, "
+                  << "  Files written                             : result/" << out_prefix << "_timings.csv, "
                   << "result/" << out_prefix << "_output.txt, "
                   << "result/" << out_prefix << "_dijkstra.txt\n";
 
