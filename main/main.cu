@@ -188,8 +188,8 @@ int main(int argc, char** argv) {
                       << " (ins=" << d_batch.n_ins
                       << ", del=" << d_batch.n_del << ")"
                       << ": GPU=" << gpu_ms << " ms"
-                      << " | CPU-Dyn=" << cpu_stats.time_ms << " ms"
-                      << " | Dijkstra=" << dij.time_ms << " ms"
+                      << " | CPU-Dynamic-Update=" << cpu_stats.time_ms << " ms"
+                      << " | CPU-Static-Update=" << dij.time_ms << " ms"
                       << " | Mismatches=" << mismatches << "\n";
 
             timing_out << b_idx << ","
@@ -236,8 +236,8 @@ int main(int argc, char** argv) {
 
         std::cout << "\nSummary across " << host_batches.size() << " batches:\n"
                   << "  Total GPU update_sssp time : " << total_gpu_ms << " ms\n"
-                  << "  Total CPU Dijkstra time    : " << total_cpu_ms << " ms\n"
-                  << "  Total CPU Dynamic time    : " << total_cpu_dyn_ms << " ms\n"
+                  << "  Total CPU Static Dijkstra time    : " << total_cpu_ms << " ms\n"
+                  << "  Total CPU Dynamic Update + Dijkstra time    : " << total_cpu_dyn_ms << " ms\n"
                   << "  Reachable vertices         : " << reachable << "/" << g_data.max_n_v << "\n"
                   << "  Verification status        : "
                   << (total_mismatches == 0 ? "PASS (0 mismatches)" : "FAIL (" + std::to_string(total_mismatches) + " total mismatches)")
