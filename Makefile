@@ -2,7 +2,7 @@ NVCC      := nvcc
 ARCH      ?= sm_86
 NVCCFLAGS := -O3 -std=c++17 -arch=$(ARCH) -Iinclude -lineinfo --extended-lambda
 
-SRCS      := $(wildcard main/*.cu main/*.cpp src/common/*.cu src/common/*.cpp src/graph/*.cu src/graph/*.cpp src/SSSP/*.cu src/SSSP/*.cpp)
+SRCS      := $(wildcard main/*.cu main/*.cpp src/common/*.cu src/common/*.cpp src/graph/*.cu src/graph/*.cpp src/SSSP/*.cu src/SSSP/*.cpp src/cpu/*.cpp)
 TARGET    := sssp_runner
 
 # Dataset & Batch Files
