@@ -5,6 +5,7 @@
 #include "graph/types.cuh"
 #include "graph/checks.cuh"
 #include "SSSP/sssp_update.cuh"
+#include "graph/slab.cuh"
 
 // bitwise OR between two boolean flag arrays
 __global__ void d_or_flags(bool* dst, const bool* src, int n) {
@@ -208,3 +209,4 @@ void update_sssp(GraphImpl& graph, Tree& tree, Edge* d_ins, int n_ins, Edge* d_d
 }
 
 template void update_sssp<CSR>(CSR& graph, Tree& tree, Edge* d_ins, int n_ins, Edge* d_del, int n_del);
+template void update_sssp<SlabGraph>(SlabGraph& graph, Tree& tree, Edge* d_ins, int n_ins, Edge* d_del, int n_del);

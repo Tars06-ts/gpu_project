@@ -19,6 +19,8 @@
 #include "graph/types.cuh"
 #include "graph/checks.cuh"
 #include "SSSP/sssp_update.cuh"
+#include "SSSP/sssp_static.cuh" 
+#include "graph/slab.cuh"  
 
 namespace fs = std::filesystem;
 
@@ -101,6 +103,184 @@ static std::string resolve_data_path(const std::string& arg) {
 static void print_usage(const char* prog) {
     std::cerr << "Usage: " << prog
               << " <graph_file_in_data> <batch_file_in_data> [--source <id>] [--one-indexed] [--max-vertices <N>] [--out-prefix <name>]\n";
+}
+
+struct GpuTimer {
+    cudaEvent_t a, b;
+    GpuTimer()  { CUDA_CHECK(cudaEventCreate(&a)); CUDA_CHECK(cudaEventCreate(&b)); }
+    ~GpuTimer() { cudaEventDestroy(a); cudaEventDestroy(b); }
+    void start() { CUDA_CHECK(cudaEventRecord(a)); }
+    double stop() {
+        CUDA_CHECK(cudaEventRecord(b));
+        CUDA_CHECK(cudaEventSynchronize(b));
+        float ms = 0.0f;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, a, b));
+        return ms;
+    }
+};
+
+struct ProfileTotals {
+    std::string label;
+    double build_ms = 0, remove_ms = 0, apply_ms = 0, sssp_ms = 0, total_ms = 0;
+    bool has_apply = true;      // false for dynamic mode (apply is inside update_sssp)
+    int mismatches = 0;
+};
+
+// same order as main(): remove vertices, then deletions, then insertions
+static void apply_batch_to_ref(std::map<std::pair<int, int>, int>& ref,
+                               const HostBatch& hb, int max_n_v) {
+    for (int rem_v : hb.rem) {
+        for (auto it = ref.begin(); it != ref.end(); ) {
+            if (it->first.first == rem_v || it->first.second == rem_v) it = ref.erase(it);
+            else ++it;
+        }
+    }
+    for (const auto& e : hb.del) ref.erase({e.u, e.v});
+    for (const auto& e : hb.ins) {
+        if (e.u >= 0 && e.u < max_n_v && e.v >= 0 && e.v < max_n_v) ref[{e.u, e.v}] = e.weight;
+    }
+}
+
+// graph must already contain the initial edges
+template<typename GraphImpl>
+static ProfileTotals profile_variant(const std::string& label, bool dynamic_mode,
+                                     GraphImpl& graph, double build_ms, size_t n_init_edges,
+                                     int max_n_v, int source,
+                                     const std::vector<HostBatch>& host_batches,
+                                     const std::vector<DijkstraResult>& refs,
+                                     std::ofstream& csv) {
+    ProfileTotals tot;
+    tot.label = label;
+    tot.build_ms = build_ms;
+    tot.has_apply = !dynamic_mode;
+
+    Tree tree(max_n_v, source);
+    tree.to_gpu();
+    GpuTimer timer;
+
+    // initial tree T_0 (static SSSP in both modes)
+    timer.start();
+    static_sssp(graph, tree);
+    double init_ms = timer.stop();
+    int mm = compare_sssp(max_n_v, tree, refs[0], label + " init");
+    tot.mismatches += mm;
+    csv << label << ",init," << n_init_edges << ",0,0,0," << build_ms << ","
+        << init_ms << "," << (build_ms + init_ms) << "," << mm << "\n";
+
+    for (size_t b = 0; b < host_batches.size(); ++b) {
+        Batch d = upload_batch(host_batches[b]);
+
+        timer.start();
+        for (int r = 0; r < d.n_rem; ++r) graph.remove_vertex(host_batches[b].rem[r]);
+        double remove_ms = timer.stop();
+
+        double apply_ms = 0.0, sssp_ms = 0.0, total_ms = 0.0;
+        if (dynamic_mode) {
+            timer.start();
+            update_sssp(graph, tree, d.ins, d.n_ins, d.del, d.n_del);
+            total_ms = sssp_ms = timer.stop();
+        } else {
+            timer.start();
+            graph.apply(d.ins, d.n_ins, d.del, d.n_del);
+            apply_ms = timer.stop();
+            timer.start();
+            static_sssp(graph, tree);
+            sssp_ms = timer.stop();
+            total_ms = apply_ms + sssp_ms;
+        }
+
+        mm = compare_sssp(max_n_v, tree, refs[b + 1], label + " batch " + std::to_string(b));
+        tot.mismatches += mm;
+        tot.remove_ms += remove_ms;
+        tot.apply_ms  += apply_ms;
+        tot.sssp_ms   += sssp_ms;
+        tot.total_ms  += total_ms;
+
+        csv << label << "," << b << "," << d.n_ins << "," << d.n_del << "," << d.n_rem << ","
+            << remove_ms << ",";
+        if (dynamic_mode) csv << "NA"; else csv << apply_ms;
+        csv << "," << sssp_ms << "," << total_ms << "," << mm << "\n";
+
+        free_batch(d);
+    }
+    return tot;
+}
+
+static void print_profile_row(const ProfileTotals& t) {
+    char apply_buf[32];
+    if (t.has_apply) std::snprintf(apply_buf, sizeof(apply_buf), "%.3f", t.apply_ms);
+    else             std::snprintf(apply_buf, sizeof(apply_buf), "-");
+    std::printf("%-16s %10.3f %10.3f %10s %10.3f %10.3f %10d\n",
+                t.label.c_str(), t.build_ms, t.remove_ms, apply_buf, t.sssp_ms, t.total_ms, t.mismatches);
+}
+
+static void run_slab_static_profile(int n_v, int max_n_v, int source,
+                                    HostBatch& init_host_batch,
+                                    const std::vector<HostBatch>& host_batches,
+                                    const std::string& out_prefix,
+                                    double csr_dynamic_total_ms, int csr_dynamic_mismatches) {
+    // 1. CPU Dijkstra ground truth for the initial graph and after every batch (computed once)
+    std::map<std::pair<int, int>, int> ref;
+    for (const auto& e : init_host_batch.ins) {
+        if (e.u >= 0 && e.u < max_n_v && e.v >= 0 && e.v < max_n_v) ref[{e.u, e.v}] = e.weight;
+    }
+    std::vector<DijkstraResult> refs;
+    refs.push_back(run_cpu_dijkstra(max_n_v, source, ref));
+    for (const auto& hb : host_batches) {
+        apply_batch_to_ref(ref, hb, max_n_v);
+        refs.push_back(run_cpu_dijkstra(max_n_v, source, ref));
+    }
+
+    fs::create_directories("result");
+    std::ofstream csv(fs::path("result") / (out_prefix + "_profile.csv"));
+    csv << "variant,batch,n_ins,n_del,n_rem,remove_ms,apply_ms,sssp_ms,total_ms,mismatches\n";
+
+    size_t n_init = init_host_batch.ins.size();
+    std::vector<ProfileTotals> results;
+    GpuTimer timer;
+
+    // 2. CSR + static recompute
+    {
+        CSR g(n_v, max_n_v);
+        if (g.to_gpu() == nullptr) { std::cerr << "profile: CSR upload failed\n"; return; }
+        Batch init = upload_batch(init_host_batch);
+        timer.start();
+        g.apply(init.ins, init.n_ins, nullptr, 0);
+        double build_ms = timer.stop();
+        free_batch(init);
+        results.push_back(profile_variant("CSR+static", false, g, build_ms, n_init,
+                                          max_n_v, source, host_batches, refs, csv));
+    }
+
+    // 3. Slab + static recompute
+    {
+        SlabGraph g(n_v, max_n_v, init_host_batch.ins.data(), (int)n_init);
+        timer.start();
+        if (g.to_gpu() == nullptr) { std::cerr << "profile: SlabGraph upload failed\n"; return; }
+        double build_ms = timer.stop();
+        results.push_back(profile_variant("Slab+static", false, g, build_ms, n_init,
+                                          max_n_v, source, host_batches, refs, csv));
+    }
+
+    // 4. Slab + dynamic update
+    {
+        SlabGraph g(n_v, max_n_v, init_host_batch.ins.data(), (int)n_init);
+        timer.start();
+        if (g.to_gpu() == nullptr) { std::cerr << "profile: SlabGraph upload failed\n"; return; }
+        double build_ms = timer.stop();
+        results.push_back(profile_variant("Slab+dynamic", true, g, build_ms, n_init,
+                                          max_n_v, source, host_batches, refs, csv));
+    }
+    csv.close();
+
+    // 5. summary
+    std::printf("\n=== Profile: CSR vs slab list x static vs dynamic SSSP ===\n");
+    std::printf("%-16s %10s %10s %10s %10s %10s %10s\n",
+                "variant", "build_ms", "remove_ms", "apply_ms", "sssp_ms", "total_ms", "mismatch");
+    std::printf("%-16s %10s %10s %10s %10s %10.3f %10d\n",
+                "CSR+dynamic", "-", "-", "-", "-", csr_dynamic_total_ms, csr_dynamic_mismatches);
+    for (const auto& r : results) print_profile_row(r);
+    std::printf("Written: result/%s_profile.csv\n", out_prefix.c_str());
 }
 
 int main(int argc, char** argv) {
@@ -302,6 +482,10 @@ int main(int argc, char** argv) {
                   << "result/" << out_prefix << "_output.txt, "
                   << "result/" << out_prefix << "_dijkstra.txt\n";
 
+        if (!std::getenv("SKIP_SLAB_PROFILE")) {
+            run_slab_static_profile(g_data.n_v, g_data.max_n_v, source, init_host_batch,
+                                    host_batches, out_prefix, total_gpu_ms, total_mismatches);
+        }
         CUDA_CHECK(cudaEventDestroy(start));
         CUDA_CHECK(cudaEventDestroy(stop));
     } catch (const std::exception& ex) {

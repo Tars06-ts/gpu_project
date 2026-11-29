@@ -6,6 +6,10 @@
 #include <cuda_runtime.h>
 #include "graph/igraph.h"
 #include "graph/types.cuh"
+#include <thrust/copy.h>
+#include <thrust/execution_policy.h>
+#include <thrust/iterator/counting_iterator.h>
+#include "graph/checks.cuh"
 
 /* ---------------------------------------------------------------------
  * SLAB LAYOUT  (one slab = 32 x 4B = 128B = one warp-wide coalesced load)
@@ -47,7 +51,34 @@ struct SlabView {
 	SlabDir in;
 	int n_failed;
 	int* failed_idx;
+	template<class F>
+	__device__ void for_each_out_neighbor(int u, F&& f) const { for_each_nb(out, u, f); }
+
+	template<class F>
+	__device__ void for_each_in_neighbor(int u, F&& f) const { for_each_nb(in, u, f); }
+
+	template<class F>
+	__device__ void for_each_nb(const SlabDir& d, int u, F&& f) const {
+		if (u < 0 || u >= max_n_v) return;
+		for (uint32_t b = d.bucket_off[u]; b < d.bucket_off[u + 1]; b++) {
+			uint32_t cur = b;
+			while (cur != NULL_SLAB) {
+				const uint32_t* s = d.pool + (size_t)cur * SLAB_WORDS;
+				for (int i = 0; i < (int)PAIRS_PER; i++) {
+					uint32_t key = s[2 * i];
+					if (key != EMPTY_KEY && key != TOMBSTONE) f((int)key, (int)s[2 * i + 1]);
+				}
+				cur = s[NEXT_LANE];
+			}
+		}
+	}
 };
+
+template<class O, class F>
+__global__ void k_vmfb_apply(O* op, int n_op, F f, bool* flags, int n_f) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid < n_op) f(op, n_op, flags, n_f, tid);
+}
 
 class SlabGraph : public IGraph {
 public:
@@ -74,6 +105,20 @@ public:
 	SlabView* to_gpu();
 	SlabView* view();
 	void      free_gpu();
+	template<class O, class F, class P>
+	int vmfb(O* op, int n_op, F&& f, bool* flags, int n_f, P&& pred, int* buf, int n_buf) {
+		if (n_op <= 0) return 0;
+
+		// 1. apply f on every operand in parallel (it fills flags)
+		k_vmfb_apply<<<(n_op + 255) / 256, 256>>>(op, n_op, f, flags, n_f);
+		CUDA_CHECK(cudaGetLastError());
+		CUDA_CHECK(cudaDeviceSynchronize());       // 2. sync
+
+		// 3. write every id i in [0, n_f) whose flag passes pred into buf, return how many
+		thrust::counting_iterator<int> first(0);
+		int* end = thrust::copy_if(thrust::device, first, first + n_f, flags, buf, pred);
+		return (int)(end - buf);
+	}
 
 private:
 	// host-side scalars only; the graph itself lives on the device

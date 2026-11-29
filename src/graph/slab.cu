@@ -1,12 +1,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cuda.h>
-#include <cuda_device_runtime_api.h>
 #include <cuda_runtime_api.h>
 #include <algorithm>
-#include <device_atomic_functions.h>
-#include <driver_types.h>
-#include <sys/types.h>
 #include "graph/slab.cuh"
 #include "graph/checks.cuh"
 #include "graph/primitives.cuh"
