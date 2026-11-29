@@ -60,10 +60,12 @@ public:
     inline int get_in_count(int v) const   { return in_used[v]; }
     inline int get_in_edge(int idx) const  { return in_edges[idx]; }
     inline int get_in_weight(int idx) const  { return in_weights[idx]; }
+
+    inline int get_max_n_v() const { return max_n_v; }
 };
 
 
-inline int get_max_n_v() const { return max_n_v; }
+
 
 
 #endif // CPU_CSR_HPP

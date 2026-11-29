@@ -167,6 +167,14 @@ int main(int argc, char** argv) {
             CUDA_CHECK(cudaEventElapsedTime(&gpu_ms, start, stop));
             total_gpu_ms += gpu_ms;
 
+            DynamicSSSPStats cpu_stats = update_dynamic_sssp(
+                cpu_graph,
+                cpu_dyn,
+                host_batches[b_idx].ins.data(), (int)host_batches[b_idx].ins.size(),
+                host_batches[b_idx].del.data(), (int)host_batches[b_idx].del.size(),
+                source
+            );
+
             dij = run_dijkstra(cpu_graph, source);
             total_cpu_ms += dij.time_ms;
 
