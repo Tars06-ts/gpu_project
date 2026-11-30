@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "graph/igraph.h"
-#include "graph/types.cuh"
+#include "graph/types.h"
 #include <algorithm>
 #include "graph/checks.cuh"
 

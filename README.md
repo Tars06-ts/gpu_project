@@ -28,7 +28,7 @@ CPU versions serve as a **correctness oracle** and as a **performance baseline**
 ### Static SSSP (recompute per batch)
 | Target | Algorithm | Notes |
 |--------|-----------|-------|
-| CPU | Dijkstra (binary heap) | Reference output used to check every other implementation |
+| CPU | Djikstra (binary heap) | Reference output used to check every other implementation |
 | GPU | Bellman-Ford (frontier-based) | Simple baseline: one thread per vertex or edge, relax until nothing changes |
 | GPU | Delta-stepping | Faster on large graphs; uses buckets of width Δ |
 
@@ -69,13 +69,13 @@ The same algorithms run on top of different graph representations. These live be
 │   └── common/         # update batch format, timers, CUDA error checks
 ├── src/
 │   ├── graph/          # graph storage implementations
-│   ├── cpu/            # Dijkstra, CPU dynamic SSSP, CPU APSP
+│   ├── cpu/            # Djikstra, CPU dynamic SSSP, CPU APSP
 │   ├── gpu/            # Bellman-Ford, delta-stepping, dynamic SSSP, APSP kernels
 │   └── main.cu         # driver: load graph, apply batches, run selected algorithm
 ├── tools/
 │   ├── gen_updates.py  # generates random update batches
 │   └── plot.py         # turns benchmark CSVs into plots
-├── tests/              # compares every implementation against CPU Dijkstra
+├── tests/              # compares every implementation against CPU Djikstra
 ├── data/
 │   └── test/           # example graph + expected answers
 ├── results/            # benchmark CSVs and plots
@@ -94,7 +94,7 @@ make -j
 ./dyn_sssp --graph ../data/roadNet-CA.mtx --format csr --algo gpu-dynamic \
            --source 0 --batches 10 --batch-size 10000 --insert-ratio 0.5
 
-# check against CPU Dijkstra
+# check against CPU Djikstra
 ./dyn_sssp ... --verify
 ```
 
@@ -171,7 +171,7 @@ For every (graph, storage format, algorithm) combination we measure:
 - **Speedup** of GPU dynamic over GPU static, and of GPU over CPU
 - How the speedup changes with **batch size** (100 up to 1M updates) and **insert/delete ratio**
 - **Affected-vertex count** per batch, to explain why dynamic wins or loses
-- **Correctness:** every GPU result is checked against CPU Dijkstra (`dist` must match exactly)
+- **Correctness:** every GPU result is checked against CPU Djikstra (`dist` must match exactly)
 
 ## Team and work division
 
@@ -181,7 +181,7 @@ Summary below. Full details, interfaces and milestones are in [`division.md`](di
 |--------|------|-------------------|
 | **Person 1** | GPU static | GPU Bellman-Ford + delta-stepping, recomputed after each batch; static GPU APSP (Floyd-Warshall) |
 | **Person 2** | GPU dynamic | GPU batch-dynamic SSSP (affected-vertex marking, subtree invalidation, repair); dynamic APSP built on top of it |
-| **Person 3** | CPU reference | CPU Dijkstra (correctness oracle), CPU dynamic SSSP (to check and compare against the GPU dynamic version), test suite |
+| **Person 3** | CPU reference | CPU Djikstra (correctness oracle), CPU dynamic SSSP (to check and compare against the GPU dynamic version), test suite |
 | **Person 4** | Graph API + infra | CPU/GPU graph storage (CSR, COO, dynamic CSR), update-batch generator, data loaders, benchmark harness and plots |
 
 ## References

@@ -1,4 +1,4 @@
-batch,n_ins,n_del,n_rem,gpu_ms,cpu_dyn_ms,dijkstra_ms,mismatches
+batch,n_ins,n_del,n_rem,gpu_ms,cpu_dyn_ms,djikstra_ms,mismatches
 init,1902308,0,0,17.4014,0.0,28.4049,0
 0,500,500,0,4.35555,32.1144,31.894,0
 1,500,500,0,3.82605,24.5201,33.2815,0

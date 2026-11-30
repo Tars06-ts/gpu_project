@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 #include "graph/igraph.h"
-#include "graph/types.cuh"
+#include "graph/types.h"
 #include <thrust/copy.h>
 #include <thrust/execution_policy.h>
 #include <thrust/iterator/counting_iterator.h>

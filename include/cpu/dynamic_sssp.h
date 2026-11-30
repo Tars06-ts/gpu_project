@@ -4,7 +4,7 @@
 #include <vector>
 #include "graph/cpu_csr.hpp"
 #include "graph/types.h"
-#include "cpu/dijkstra.h"
+#include "cpu/djikstra.h"
 
 struct DynamicSSSPStats {
     double time_ms = 0.0;

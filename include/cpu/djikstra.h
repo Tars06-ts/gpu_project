@@ -10,7 +10,7 @@ struct SSSPResultCPU {
     double time_ms;
 };
 
-// Standard binary-heap Dijkstra over CpuCSR
-SSSPResultCPU run_dijkstra(const CpuCSR& graph, int source);
+// Standard binary-heap Djikstra over CpuCSR
+SSSPResultCPU run_djikstra(const CpuCSR& graph, int source);
 
 #endif

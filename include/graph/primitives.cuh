@@ -1,7 +1,7 @@
 #ifndef PMT_H
 #define PMT_H
 #include <cuda_runtime.h>
-#include "graph/types.cuh"
+#include "graph/types.h"
 
 struct BoolStats { int count; int min_idx; int max_idx; };
 /*

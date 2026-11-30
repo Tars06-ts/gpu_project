@@ -42,7 +42,7 @@ public:
     int get_in_deg(int v) override;
     int get_out_deg(int v) override;
     bool has_edge(int u, int v) override;
-    int is_valid(int u);
+    int is_valid(int u) override;
     int get_weight(int u, int v) override;
     int get_in_neighbors(int u, Neighbor* buf, int n) override;
     int get_out_neighbors(int u, Neighbor* buf, int n) override;
@@ -50,7 +50,7 @@ public:
     void remove_vertex(int u) override;
     void apply(Edge* ins, int n_ins, Edge* del, int n_del) override;
 
-    // Fast traversal helpers for CPU Dijkstra & CPU Dynamic SSSP
+    // Fast traversal helpers for CPU Djikstra & CPU Dynamic SSSP
     inline int get_out_start(int u) const  { return out_offset[u]; }
     inline int get_out_count(int u) const  { return out_used[u]; }
     inline int get_out_edge(int idx) const { return out_edges[idx]; }

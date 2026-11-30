@@ -3,7 +3,7 @@
 #include <driver_types.h>
 #include "graph/csr.cuh"
 #include "graph/tree.cuh"
-#include "graph/types.cuh"
+#include "graph/types.h"
 #include "graph/checks.cuh"
 #include "SSSP/sssp_static.cuh"
 #include <graph/slab.cuh>

@@ -2,7 +2,7 @@
 #define COMMON_TYPES_H
 
 #include <vector>
-#include "graph/types.cuh"
+#include "graph/types.h"
 
 // Data required for initializing graph
 struct GraphData {

@@ -8,7 +8,7 @@
 #include <cuda.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "graph/types.cuh"
+#include "graph/types.h"
 
 class IGraph{
 public:

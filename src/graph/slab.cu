@@ -6,7 +6,7 @@
 #include "graph/slab.cuh"
 #include "graph/checks.cuh"
 #include "graph/primitives.cuh"
-#include "graph/types.cuh"
+#include "graph/types.h"
 #include "graph/util.h"
 
 

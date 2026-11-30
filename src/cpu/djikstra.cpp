@@ -1,4 +1,4 @@
-#include "cpu/dijkstra.h"
+#include "cpu/djikstra.h"
 #include <chrono>
 #include <climits>
 #include <functional>
@@ -8,7 +8,7 @@
 
 static constexpr int INF_DIST = INT_MAX;
 
-SSSPResultCPU run_dijkstra(const CpuCSR& graph, int source) {
+SSSPResultCPU run_djikstra(const CpuCSR& graph, int source) {
     
     auto t0 = std::chrono::high_resolution_clock::now();
 
