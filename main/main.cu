@@ -19,17 +19,70 @@
 #include "graph/types.cuh"
 #include "graph/checks.cuh"
 #include "SSSP/sssp_update.cuh"
-<<<<<<< HEAD
-#include "SSSP/sssp_static.cuh" 
-#include "graph/slab.cuh"  
-=======
+#include "SSSP/sssp_static.cuh"
+#include "graph/slab.cuh"
 #include "graph/cpu_csr.hpp"
 #include "cpu/dijkstra.h"
 #include "cpu/dynamic_sssp.h"
->>>>>>> cc5e5547c590db061a2f0f39d5a538ed76dfd6b3
 
 namespace fs = std::filesystem;
 
+// ---------------------------------------------------------------------------
+//  DijkstraResult — lightweight verification-only Dijkstra over a std::map
+//  adjacency (used by run_slab_static_profile to build ground-truth refs).
+// ---------------------------------------------------------------------------
+struct DijkstraResult {
+    std::vector<int> dist;
+    std::vector<int> parent;
+    double time_ms;
+};
+
+static DijkstraResult run_cpu_dijkstra(
+    int max_n_v,
+    int source,
+    const std::map<std::pair<int, int>, int>& edges)
+{
+    auto t0 = std::chrono::high_resolution_clock::now();
+
+    std::vector<std::vector<std::pair<int, int>>> adj(max_n_v);
+    for (const auto& [uv, w] : edges) {
+        if (uv.first >= 0 && uv.first < max_n_v && uv.second >= 0 && uv.second < max_n_v) {
+            adj[uv.first].emplace_back(uv.second, w);
+        }
+    }
+
+    DijkstraResult res;
+    res.dist.assign(max_n_v, INF_DIST);
+    res.parent.assign(max_n_v, -1);
+
+    using P = std::pair<int, int>;
+    std::priority_queue<P, std::vector<P>, std::greater<P>> pq;
+
+    if (source >= 0 && source < max_n_v) {
+        res.dist[source] = 0;
+        pq.emplace(0, source);
+    }
+
+    while (!pq.empty()) {
+        auto [d, u] = pq.top();
+        pq.pop();
+        if (d > res.dist[u]) continue;
+
+        for (auto [v, w] : adj[u]) {
+            if (res.dist[u] != INF_DIST && res.dist[u] + w < res.dist[v]) {
+                res.dist[v] = res.dist[u] + w;
+                res.parent[v] = u;
+                pq.emplace(res.dist[v], v);
+            }
+        }
+    }
+
+    auto t1 = std::chrono::high_resolution_clock::now();
+    res.time_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    return res;
+}
+
+// compare_sssp overloads — one for SSSPResultCPU (from cpu/dijkstra.h), one for DijkstraResult
 static int compare_sssp(int max_n_v, Tree& tree, const SSSPResultCPU& cpu_res, const std::string& label) {
     tree.sync_to_host();
     int mismatches = 0;
@@ -41,6 +94,24 @@ static int compare_sssp(int max_n_v, Tree& tree, const SSSPResultCPU& cpu_res, c
                 std::cerr << "[" << label << "] MISMATCH at vertex " << v
                           << ": GPU dist=" << gpu_d << " (parent=" << tree.get_parent(v) << ")"
                           << ", CPU dist=" << cpu_d << " (parent=" << cpu_res.parent[v] << ")\n";
+            }
+            mismatches++;
+        }
+    }
+    return mismatches;
+}
+
+static int compare_sssp(int max_n_v, Tree& tree, const DijkstraResult& dij, const std::string& label) {
+    tree.sync_to_host();
+    int mismatches = 0;
+    for (int v = 0; v < max_n_v; ++v) {
+        int gpu_d = tree.dis(v);
+        int cpu_d = dij.dist[v];
+        if (gpu_d != cpu_d) {
+            if (mismatches < 10) {
+                std::cerr << "[" << label << "] MISMATCH at vertex " << v
+                          << ": GPU dist=" << gpu_d << " (parent=" << tree.get_parent(v) << ")"
+                          << ", CPU dist=" << cpu_d << " (parent=" << dij.parent[v] << ")\n";
             }
             mismatches++;
         }
@@ -161,19 +232,214 @@ static ProfileTotals profile_variant(const std::string& label, bool dynamic_mode
     return tot;
 }
 
+// ============================================================================
+//  Pretty-printing helpers for the final profiling report
+// ============================================================================
+
+static void print_separator(int width = 100) {
+    for (int i = 0; i < width; ++i) std::putchar('=');
+    std::putchar('\n');
+}
+
+static void print_thin_separator(int width = 100) {
+    for (int i = 0; i < width; ++i) std::putchar('-');
+    std::putchar('\n');
+}
+
+static void print_centered(const char* text, int width = 100) {
+    int len = (int)std::strlen(text);
+    int pad = (width - len) / 2;
+    if (pad < 0) pad = 0;
+    for (int i = 0; i < pad; ++i) std::putchar(' ');
+    std::printf("%s\n", text);
+}
+
 static void print_profile_row(const ProfileTotals& t) {
     char apply_buf[32];
-    if (t.has_apply) std::snprintf(apply_buf, sizeof(apply_buf), "%.3f", t.apply_ms);
-    else             std::snprintf(apply_buf, sizeof(apply_buf), "-");
-    std::printf("%-16s %10.3f %10.3f %10s %10.3f %10.3f %10d\n",
-                t.label.c_str(), t.build_ms, t.remove_ms, apply_buf, t.sssp_ms, t.total_ms, t.mismatches);
+    if (t.has_apply) std::snprintf(apply_buf, sizeof(apply_buf), "%10.3f", t.apply_ms);
+    else             std::snprintf(apply_buf, sizeof(apply_buf), "    -     ");
+    std::printf("  %-18s %10.3f %12.3f %10s %12.3f %12.3f   %s\n",
+                t.label.c_str(), t.build_ms, t.remove_ms, apply_buf, t.sssp_ms, t.total_ms,
+                t.mismatches == 0 ? "PASS" : ("FAIL(" + std::to_string(t.mismatches) + ")").c_str());
 }
+
+static void print_full_profiling_report(
+    // Graph metadata
+    int n_v, int max_n_v, int source, size_t init_n_e, int n_batches, int reachable,
+    // CSR + dynamic update (GPU) totals from main loop
+    double csr_dyn_init_ms, double csr_dyn_batch_ms, double csr_dyn_total_ms, int csr_dyn_mismatches,
+    // CPU static Dijkstra totals
+    double cpu_dijkstra_total_ms,
+    // CPU dynamic update totals
+    double cpu_dynamic_total_ms,
+    // GPU variant profiles from run_slab_static_profile
+    const std::vector<ProfileTotals>& gpu_variants,
+    // Output file prefix
+    const std::string& out_prefix)
+{
+    std::putchar('\n');
+    print_separator();
+    print_centered("PROFILING RESULTS SUMMARY");
+    print_separator();
+
+    // ---- Section 1: Graph Info ----
+    std::printf("\n");
+    print_centered("[ Graph Information ]");
+    print_thin_separator();
+    std::printf("  %-40s : %d\n",    "Active vertices (n_v)", n_v);
+    std::printf("  %-40s : %d\n",    "Max vertex id space (max_n_v)", max_n_v);
+    std::printf("  %-40s : %zu\n",   "Initial edges", init_n_e);
+    std::printf("  %-40s : %d\n",    "Source vertex", source);
+    std::printf("  %-40s : %d\n",    "Number of batches processed", n_batches);
+    std::printf("  %-40s : %d / %d\n","Reachable vertices (final)", reachable, max_n_v);
+    std::printf("\n");
+
+    // ---- Section 2: GPU Profiling — All Variants ----
+    print_separator();
+    print_centered("[ GPU Profiling — Graph Structure x SSSP Strategy ]");
+    print_separator();
+
+    std::printf("  %-18s %10s %12s %10s %12s %12s   %s\n",
+                "Variant", "Build(ms)", "Remove(ms)", "Apply(ms)", "SSSP(ms)", "Total(ms)", "Status");
+    print_thin_separator();
+
+    // CSR + dynamic row
+    std::printf("  %-18s %10.3f %12s %10s %12.3f %12.3f   %s\n",
+                "CSR+dynamic", csr_dyn_init_ms, "-", "-",
+                csr_dyn_batch_ms, csr_dyn_total_ms,
+                csr_dyn_mismatches == 0 ? "PASS" : ("FAIL(" + std::to_string(csr_dyn_mismatches) + ")").c_str());
+
+    // CSR+static, Slab+static, Slab+dynamic rows
+    for (const auto& r : gpu_variants) print_profile_row(r);
+
+    std::printf("\n");
+    std::printf("  Notes:\n");
+    std::printf("    - Build(ms)   = time to construct the graph structure on GPU\n");
+    std::printf("    - Remove(ms)  = cumulative vertex-removal time across all batches\n");
+    std::printf("    - Apply(ms)   = cumulative edge insert/delete application (static modes)\n");
+    std::printf("    - SSSP(ms)    = cumulative SSSP computation (static recompute or dynamic update)\n");
+    std::printf("    - Total(ms)   = Apply + SSSP (batch processing only, excludes build)\n");
+    std::printf("    - CSR+dynamic uses update_sssp which applies edges & updates tree in one step\n");
+    std::printf("\n");
+
+    // ---- Section 3: CPU Baselines ----
+    print_separator();
+    print_centered("[ CPU Baselines ]");
+    print_separator();
+
+    std::printf("  %-18s %12s   %s\n", "Method", "Total(ms)", "Description");
+    print_thin_separator();
+    std::printf("  %-18s %12.3f   %s\n", "Djikstra(static)",
+                cpu_dijkstra_total_ms, "Full recompute from scratch per batch");
+    std::printf("  %-18s %12.3f   %s\n", "Dynamic update",
+                cpu_dynamic_total_ms, "Incremental Khanda et al. algorithm");
+    std::printf("\n");
+
+    // ---- Section 4: Speedup Comparison ----
+    print_separator();
+    print_centered("[ Speedup Analysis — GPU vs CPU ]");
+    print_separator();
+
+    std::printf("  %-40s %10s %10s %10s\n", "Comparison", "GPU(ms)", "CPU(ms)", "Speedup");
+    print_thin_separator();
+
+    auto print_speedup = [](const char* label, double gpu_ms, double cpu_ms) {
+        if (gpu_ms > 0.0 && cpu_ms > 0.0) {
+            std::printf("  %-40s %10.3f %10.3f %9.2fx\n", label, gpu_ms, cpu_ms, cpu_ms / gpu_ms);
+        } else {
+            std::printf("  %-40s %10.3f %10.3f %10s\n", label, gpu_ms, cpu_ms, "N/A");
+        }
+    };
+
+    // CSR+dynamic vs CPU Dijkstra (static)
+    print_speedup("CSR+dynamic vs CPU Djikstra", csr_dyn_batch_ms, cpu_dijkstra_total_ms);
+    // CSR+dynamic vs CPU dynamic
+    print_speedup("CSR+dynamic vs CPU Dynamic", csr_dyn_batch_ms, cpu_dynamic_total_ms);
+
+    // Other GPU variants vs CPU Dijkstra
+    for (const auto& r : gpu_variants) {
+        std::string vs_dij = r.label + " vs CPU Djikstra";
+        std::string vs_dyn = r.label + " vs CPU Dynamic";
+        print_speedup(vs_dij.c_str(), r.total_ms, cpu_dijkstra_total_ms);
+        print_speedup(vs_dyn.c_str(), r.total_ms, cpu_dynamic_total_ms);
+    }
+
+    std::printf("\n");
+
+    // ---- Section 5: GPU Variant Head-to-Head ----
+    print_separator();
+    print_centered("[ GPU Head-to-Head — Batch Processing Time ]");
+    print_separator();
+
+    // Find the fastest GPU variant
+    double fastest = csr_dyn_batch_ms;
+    std::string fastest_name = "CSR+dynamic";
+    for (const auto& r : gpu_variants) {
+        if (r.total_ms < fastest) { fastest = r.total_ms; fastest_name = r.label; }
+    }
+
+    std::printf("  %-18s %12s %12s\n", "Variant", "Total(ms)", "vs Fastest");
+    print_thin_separator();
+
+    auto print_vs_fastest = [&](const char* name, double ms) {
+        if (name == fastest_name) {
+            std::printf("  %-18s %12.3f %10s   << fastest\n", name, ms, "1.00x");
+        } else if (fastest > 0.0) {
+            std::printf("  %-18s %12.3f %9.2fx\n", name, ms, ms / fastest);
+        }
+    };
+
+    print_vs_fastest("CSR+dynamic", csr_dyn_batch_ms);
+    for (const auto& r : gpu_variants) print_vs_fastest(r.label.c_str(), r.total_ms);
+
+    std::printf("\n");
+
+    // ---- Section 6: Verification Summary ----
+    print_separator();
+    print_centered("[ Verification Summary ]");
+    print_separator();
+
+    int total_mm = csr_dyn_mismatches;
+    for (const auto& r : gpu_variants) total_mm += r.mismatches;
+
+    std::printf("  %-18s %10s\n", "Variant", "Status");
+    print_thin_separator();
+    std::printf("  %-18s %10s\n", "CSR+dynamic",
+                csr_dyn_mismatches == 0 ? "PASS" : ("FAIL(" + std::to_string(csr_dyn_mismatches) + ")").c_str());
+    for (const auto& r : gpu_variants) {
+        std::printf("  %-18s %10s\n", r.label.c_str(),
+                    r.mismatches == 0 ? "PASS" : ("FAIL(" + std::to_string(r.mismatches) + ")").c_str());
+    }
+    print_thin_separator();
+    std::printf("  %-18s %10s\n", "Overall",
+                total_mm == 0 ? "ALL PASS" : ("FAIL(" + std::to_string(total_mm) + " total)").c_str());
+    std::printf("\n");
+
+    // ---- Section 7: Output Files ----
+    print_separator();
+    print_centered("[ Output Files ]");
+    print_separator();
+    std::printf("  result/%s_timings.csv      — per-batch GPU/CPU timing breakdown\n", out_prefix.c_str());
+    std::printf("  result/%s_profile.csv      — per-batch profiling for all GPU variants\n", out_prefix.c_str());
+    std::printf("  result/%s_output.txt       — final GPU SSSP tree\n", out_prefix.c_str());
+    std::printf("  result/%s_dijkstra.txt     — final CPU Djikstra SSSP tree\n", out_prefix.c_str());
+    print_separator();
+    std::printf("\n");
+}
+
 
 static void run_slab_static_profile(int n_v, int max_n_v, int source,
                                     HostBatch& init_host_batch,
                                     const std::vector<HostBatch>& host_batches,
                                     const std::string& out_prefix,
-                                    double csr_dynamic_total_ms, int csr_dynamic_mismatches) {
+                                    double csr_dyn_init_ms,
+                                    double csr_dyn_batch_ms,
+                                    double csr_dyn_total_ms,
+                                    int csr_dyn_mismatches,
+                                    double cpu_dijkstra_total_ms,
+                                    double cpu_dynamic_total_ms,
+                                    size_t init_n_e,
+                                    int reachable) {
     // 1. CPU Dijkstra ground truth for the initial graph and after every batch (computed once)
     std::map<std::pair<int, int>, int> ref;
     for (const auto& e : init_host_batch.ins) {
@@ -228,14 +494,12 @@ static void run_slab_static_profile(int n_v, int max_n_v, int source,
     }
     csv.close();
 
-    // 5. summary
-    std::printf("\n=== Profile: CSR vs slab list x static vs dynamic SSSP ===\n");
-    std::printf("%-16s %10s %10s %10s %10s %10s %10s\n",
-                "variant", "build_ms", "remove_ms", "apply_ms", "sssp_ms", "total_ms", "mismatch");
-    std::printf("%-16s %10s %10s %10s %10s %10.3f %10d\n",
-                "CSR+dynamic", "-", "-", "-", "-", csr_dynamic_total_ms, csr_dynamic_mismatches);
-    for (const auto& r : results) print_profile_row(r);
-    std::printf("Written: result/%s_profile.csv\n", out_prefix.c_str());
+    // 5. Print the full unified profiling report
+    print_full_profiling_report(
+        n_v, max_n_v, source, init_n_e, (int)host_batches.size(), reachable,
+        csr_dyn_init_ms, csr_dyn_batch_ms, csr_dyn_total_ms, csr_dyn_mismatches,
+        cpu_dijkstra_total_ms, cpu_dynamic_total_ms,
+        results, out_prefix);
 }
 
 int main(int argc, char** argv) {
@@ -319,7 +583,7 @@ int main(int argc, char** argv) {
         SSSPResultCPU dij = run_dijkstra(cpu_graph, source);
         SSSPResultCPU cpu_dyn = dij; // Initialize CPU dynamic state with T_0
         int init_mismatches = compare_sssp(g_data.max_n_v, tree, dij, "init");
-        std::cout << "Init T_0: GPU=" << init_gpu_ms << " ms | CPU-Dijkstra=" << dij.time_ms
+        std::cout << "Init T_0: GPU=" << init_gpu_ms << " ms | CPU-Djikstra=" << dij.time_ms
                 << " ms | Mismatches=" << init_mismatches << "\n";
 
         fs::create_directories("result");
@@ -372,7 +636,7 @@ int main(int argc, char** argv) {
                       << ", del=" << d_batch.n_del << ")"
                       << ": GPU=" << gpu_ms << " ms"
                       << " | CPU-Dynamic-Update=" << cpu_stats.time_ms << " ms"
-                      << " | CPU-Static-Update=" << dij.time_ms << " ms"
+                      << " | CPU-Static-Djikstra=" << dij.time_ms << " ms"
                       << " | Mismatches=" << mismatches << "\n";
 
             timing_out << b_idx << ","
@@ -417,21 +681,26 @@ int main(int argc, char** argv) {
         gpu_out.close();
         dij_out.close();
 
-        std::cout << "\nSummary across " << host_batches.size() << " batches:\n"
-                  << "  Total GPU update_sssp time                : " << total_gpu_ms << " ms\n"
-                  << "  Total CPU Static Dijkstra time            : " << total_cpu_ms << " ms\n"
-                  << "  Total CPU Dynamic Update + Dijkstra time  : " << total_cpu_dyn_ms << " ms\n"
-                  << "  Reachable vertices                        : " << reachable << "/" << g_data.max_n_v << "\n"
-                  << "  Verification status                       : "
-                  << (total_mismatches == 0 ? "PASS (0 mismatches)" : "FAIL (" + std::to_string(total_mismatches) + " total mismatches)")
-                  << "\n"
-                  << "  Files written                             : result/" << out_prefix << "_timings.csv, "
-                  << "result/" << out_prefix << "_output.txt, "
-                  << "result/" << out_prefix << "_dijkstra.txt\n";
+        // The old plain-text summary is replaced by the unified profiling report
+        // printed inside run_slab_static_profile → print_full_profiling_report.
 
         if (!std::getenv("SKIP_SLAB_PROFILE")) {
             run_slab_static_profile(g_data.n_v, g_data.max_n_v, source, init_host_batch,
-                                    host_batches, out_prefix, total_gpu_ms, total_mismatches);
+                                    host_batches, out_prefix,
+                                    (double)init_gpu_ms, total_gpu_ms,
+                                    (double)init_gpu_ms + total_gpu_ms,
+                                    total_mismatches,
+                                    total_cpu_ms, total_cpu_dyn_ms,
+                                    init_n_e, reachable);
+        } else {
+            // If slab profile is skipped, still print a minimal summary
+            std::printf("\nSummary across %zu batches:\n", host_batches.size());
+            std::printf("  Total GPU update_sssp time  : %.3f ms\n", total_gpu_ms);
+            std::printf("  Total CPU Djikstra time     : %.3f ms\n", total_cpu_ms);
+            std::printf("  Total CPU Dynamic time      : %.3f ms\n", total_cpu_dyn_ms);
+            std::printf("  Reachable vertices          : %d / %d\n", reachable, g_data.max_n_v);
+            std::printf("  Verification                : %s\n",
+                        total_mismatches == 0 ? "PASS" : "FAIL");
         }
         CUDA_CHECK(cudaEventDestroy(start));
         CUDA_CHECK(cudaEventDestroy(stop));
